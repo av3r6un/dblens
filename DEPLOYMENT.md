@@ -90,12 +90,11 @@ The optional checkout helper `scripts/deploy.sh` is separate from the release do
 
 ## Publishing a release from GitHub
 
-Create one Docker Hub repository named `dblens` under your account or organization. Each release uses two tags in that repository, `backend-<full-commit-sha>` and `frontend-<full-commit-sha>`. The release's `compose.yml` already references both tags. Protect version tags and the GitHub `release` environment.
+Create one Docker Hub repository named `dblens` under your Docker Hub login. The publish job uses that login for both authentication and the image path. For example, `av3rgun` publishes to `docker.io/av3rgun/dblens` with the tags `backend-<full-commit-sha>` and `frontend-<full-commit-sha>`. Protect version tags and the GitHub `release` environment.
 
 | GitHub setting | Value |
 | --- | --- |
-| Repository variable `DOCKERHUB_USERNAME` | Lowercase Docker Hub login without a repository path |
-| Optional repository variable `DOCKERHUB_NAMESPACE` | Defaults to the login. Accepts `owner` or `owner/dblens`, where `owner` is a user or organization. |
+| `release` environment or repository variable `DOCKERHUB_USERNAME` | Lowercase Docker Hub login only, for example `av3rgun`. Set it in one place. |
 | `release` environment secret `DOCKERHUB_TOKEN` | [Docker Hub token](https://docs.docker.com/security/access-tokens/) with read and write access to `dblens` |
 
-Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the generated release file with disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pushes both SHA-tagged images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to the VPS.
+Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the Compose template with local image tags and disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pins the image references in `compose.yml`, pushes both images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to the VPS.
