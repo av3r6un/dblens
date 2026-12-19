@@ -70,7 +70,7 @@ async def main():
         assert report["storage"] == f"dblenssnap_smoke_{job}"
         assert report["report"][0]["count"] == 16
         compose("down")
-        compose("up", "--no-build", "--wait", "--wait-timeout", "240")
+        compose("up", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "240")
         client.headers.update(clients["dblens.xho.st"])
         path = f"/api/databases/{job}/tables"
         async with client.get(path) as response:

@@ -84,7 +84,7 @@ jobs:
           trap '"${stack[@]}" down -v' EXIT
           "${stack[@]}" config --quiet
           test "$("${stack[@]}" config --services | sort)" = "$(printf 'backend\nfrontend')"
-          "${stack[@]}" up --no-build --wait --wait-timeout 360
+          "${stack[@]}" up --no-build --pull never --wait --wait-timeout 360
           uv run python scripts/ci-production.py
       - if: startsWith(github.ref, 'refs/tags/v')
         run: docker save dblens-backend:dev dblens-frontend:dev | gzip > release/images.tar.gz
@@ -97,6 +97,9 @@ jobs:
   publish:
     needs: verify
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: dblens-dockerhub-publish
+      queue: max
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -116,18 +119,20 @@ jobs:
             exit 1
           fi
           : "${DOCKERHUB_TOKEN:?Set the DOCKERHUB_TOKEN release secret}"
-          export IMAGE_REPO="docker.io/$DOCKERHUB_USERNAME/dblens"
+          IMAGE_REPO="docker.io/$DOCKERHUB_USERNAME/dblens"
           echo "Publishing to $IMAGE_REPO"
-          # Pin only the two image references. Runtime secrets stay on the VPS.
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          path = Path("compose.yml")
-          pinned = path.read_text().replace("${IMAGE_REPO}", os.environ["IMAGE_REPO"])
-          path.write_text(pinned.replace("${IMAGE_TAG}", os.environ["GITHUB_SHA"]))
-          PY
-          for target in backend frontend; do
-            grep -Fxq "    image: $IMAGE_REPO:$target-$GITHUB_SHA" compose.yml
+          # Fill only the repository. Compose selects latest or an operator-provided SHA.
+          sed "s|\${IMAGE_REPO}|$IMAGE_REPO|g" compose.yml > resolved.yml
+          mv resolved.yml compose.yml
+          for tag in "" "$GITHUB_SHA"; do
+            images=$(IMAGE_TAG="$tag" DB_URL=placeholder SESSION_SECRET=placeholder \
+              docker compose -f compose.yml config --images | sort)
+            expected=$(printf '%s\n' "$IMAGE_REPO:backend-${tag:-latest}" "$IMAGE_REPO:frontend-${tag:-latest}")
+            if [[ "$images" != "$expected" ]]; then
+              echo "::error::Unexpected image references in compose.yml for ${tag:-latest}"
+              printf 'Expected\n%s\nResolved\n%s\n' "$expected" "$images"
+              exit 1
+            fi
           done
           printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
           unset DOCKERHUB_TOKEN
@@ -141,6 +146,11 @@ jobs:
             fi
             docker tag "dblens-$target:dev" "$ref"
             docker push "$ref"
+          done
+          # Promote only after both revisions exist. On retries reuse the published images.
+          for target in backend frontend; do
+            docker buildx imagetools create --prefer-index=false \
+              --tag "$IMAGE_REPO:$target-latest" "$IMAGE_REPO:$target-$GITHUB_SHA"
           done
       - name: Attach compose.yml to the GitHub release
         env:

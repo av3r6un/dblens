@@ -85,7 +85,9 @@ Browser tests start isolated servers on ports 18090 and 15173. Tests use synthet
 
 ## Production delivery
 
-Download **`compose.yml`** from the chosen GitHub Release. It starts the backend and frontend and connects to an existing MySQL 8.4 server. Supply `DB_URL` and `SESSION_SECRET` on the Linux server running DBLens. Each import still gets its own database on that server. Follow the [deployment guide](DEPLOYMENT.md) for the account grants, networking, HTTPS, backups and upgrades.
+Download **`compose.yml`** once from the latest GitHub Release. It starts the backend and frontend and connects to an existing MySQL 8.4 server. Supply `DB_URL` and `SESSION_SECRET` on the Linux server running DBLens. Each import gets its own database on that server. Follow the [deployment guide](DEPLOYMENT.md) for account grants, networking, HTTPS, backups and upgrades.
+
+Run `docker compose up -d --wait --wait-timeout 360` to pull `backend-latest` and `frontend-latest` and apply updates. Reuse the same file for image updates. To pin both services, set `IMAGE_TAG` to the full commit SHA in your server environment.
 
 GitHub Actions tests the stack and publishes the images and Compose file on version tag pushes. The server needs no checkout, build tools or GitHub runner. Deployment is manual.
 

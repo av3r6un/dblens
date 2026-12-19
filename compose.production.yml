@@ -1,4 +1,5 @@
 # Set DB_URL and SESSION_SECRET in Infisical or a private server .env.
+# Leave IMAGE_TAG unset for latest or set it to a full commit SHA for both services.
 # MySQL is managed separately. See DEPLOYMENT.md for grants and networking.
 # Start with docker compose up -d --wait --wait-timeout 360
 # Create the first account with docker compose exec backend python create_user.py viewer
@@ -12,7 +13,8 @@ x-logs: &logs
 
 services:
   frontend:
-    image: ${IMAGE_REPO}:frontend-${IMAGE_TAG}
+    image: ${IMAGE_REPO}:frontend-${IMAGE_TAG:-latest}
+    pull_policy: always
     restart: unless-stopped
     depends_on:
       backend:
@@ -31,7 +33,8 @@ services:
       # 64 MiB snapshot and 64 KiB multipart envelope.
       DBLENS_BODY_SIZE: 65600k
   backend:
-    image: ${IMAGE_REPO}:backend-${IMAGE_TAG}
+    image: ${IMAGE_REPO}:backend-${IMAGE_TAG:-latest}
+    pull_policy: always
     restart: unless-stopped
     stop_grace_period: 90s
     networks: [private, database]

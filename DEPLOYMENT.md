@@ -1,6 +1,6 @@
 # DBLens on a Linux server
 
-Download **`compose.yml`** from the chosen GitHub Release into a dedicated directory. This is the only file to download. CI generates it from [compose.production.yml](compose.production.yml) and pins the frontend and backend images to the release commit. These are the only two services. You manage MySQL separately.
+Download **`compose.yml`** from the latest GitHub Release into a dedicated directory. This is the only file to download. CI generates it from [compose.production.yml](compose.production.yml) with the Docker Hub repository filled in. It defaults to `backend-latest` and `frontend-latest`. You manage MySQL separately.
 
 ## Choose a database server
 
@@ -84,21 +84,23 @@ Monitor both the upload and database filesystems. The upload guard keeps 4 GiB f
 
 ## Backups and upgrades
 
-1. Finish active imports, retain the previous `compose.yml` and run `docker compose stop frontend backend`. The external database server continues running.
-2. Use the existing MySQL backup system to take a consistent backup of the metadata database and every `dblenssnap_` database belonging to this installation. Check the inventory against ready snapshots. Keep the original SQLite exports separately. Save encrypted backups off-host and test restoration on an isolated server.
-3. Replace only `compose.yml` with the next release asset and rerun the configuration and startup commands. Keep the same database URL, network and session secret. Verify health and a prior snapshot before resuming imports.
+If your old file hardcodes commit SHAs, replace it once with the new release file. Keep that file for image updates unless the release notes announce a Compose change. Both services use `pull_policy: always`. Compose checks for updates on `up`. Running containers stay on their current images until you apply the update.
 
-If an upgrade fails, inspect `docker compose ps -a` and local health. For compatible database schemas, restore the previous Compose file and start it again. For incompatible migrations, stop writes, preserve the current databases and restore the pre-upgrade backup to an empty isolated MySQL instance. Reapply the scoped grants, check users, ready jobs and representative values, reconcile any later imports and rotate the session secret before switching traffic.
+1. Finish active imports, record the current release commit for rollback and run `docker compose stop frontend backend`. The external database server continues running.
+2. Use the existing MySQL backup system to take a consistent backup of the metadata database and every `dblenssnap_` database belonging to this installation. Check the inventory against ready snapshots. Keep the original SQLite exports separately. Save encrypted backups off-host and test restoration on an isolated server.
+3. Leave `IMAGE_TAG` unset to follow the latest published images. After the release finishes, run `docker compose up -d --wait --wait-timeout 360` in the same directory. Keep the same database URL, network and session secret. Verify health and a prior snapshot before resuming imports.
+
+If an upgrade fails, inspect `docker compose ps -a` and local health. For compatible database schemas, set `IMAGE_TAG` in your server environment to the previous full commit SHA and run the same `up` command. Use the SHA alone, without a service prefix or Git version tag. Keep it set until you want to resume rolling updates. For incompatible migrations, stop writes, preserve the current databases and restore the pre-upgrade backup to an empty isolated MySQL instance. Reapply the scoped grants, check users, ready jobs and representative values, reconcile any later imports and rotate the session secret before switching traffic.
 
 The optional checkout helper `scripts/deploy.sh` is separate from the release download. Its automated backup and deployment modes require the MySQL client tools and `DBLENS_BACKUP_CNF` pointing to a private MySQL client file for the same server with read access to all DBLens databases. This file stays on the operator's host.
 
 ## Publishing a release from GitHub
 
-Create one Docker Hub repository named `dblens` under your Docker Hub login. The publish job uses that login for both authentication and the image path. For example, `av3rgun` publishes to `docker.io/av3rgun/dblens` with the tags `backend-<full-commit-sha>` and `frontend-<full-commit-sha>`. Protect version tags and the GitHub `release` environment.
+Create one Docker Hub repository named `dblens` under your Docker Hub login. The publish job uses that login for both authentication and the image path. For example, `av3rgun` publishes to `docker.io/av3rgun/dblens`. Each release publishes `backend-<full-commit-sha>` and `frontend-<full-commit-sha>` first, then points `backend-latest` and `frontend-latest` at those images. Allow updates to both rolling tags. Protect version tags and the GitHub `release` environment.
 
 | GitHub setting | Value |
 | --- | --- |
 | `release` environment or repository variable `DOCKERHUB_USERNAME` | Lowercase Docker Hub login only, for example `av3rgun`. Set it in one place. |
 | `release` environment secret `DOCKERHUB_TOKEN` | [Docker Hub token](https://docs.docker.com/security/access-tokens/) with read and write access to `dblens` |
 
-Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the Compose template with local image tags and disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pins the image references in `compose.yml`, pushes both images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to your servers.
+Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the Compose template with local image tags and disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job verifies both tag modes, publishes to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun reuses existing SHA images and updates the rolling tags again, so rerunning an older release can move them back. The workflow never connects to your servers.

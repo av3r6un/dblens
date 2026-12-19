@@ -78,9 +78,10 @@ if [[ $1 == --backup ]]; then
   compose start --wait --wait-timeout 180 backend frontend
   exit 0
 fi
-compose run --rm --no-deps backend alembic upgrade head
-compose up -d --no-build --force-recreate --no-deps --wait --wait-timeout 180 backend
-compose up -d --no-build --force-recreate --no-deps --wait --wait-timeout 120 frontend
+# The pinned images were pulled before stopping services for backup.
+compose run --pull never --rm --no-deps backend alembic upgrade head
+compose up -d --pull never --no-build --force-recreate --no-deps --wait --wait-timeout 180 backend
+compose up -d --pull never --no-build --force-recreate --no-deps --wait --wait-timeout 120 frontend
 curl -fsS --max-time 10 http://127.0.0.1:8080/health |
   python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("ok") is not True)'
 echo "DBLens local health check passed."
