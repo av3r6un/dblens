@@ -89,3 +89,73 @@ Browser tests start isolated servers on ports 18090 and 15173. Tests use synthet
 Download **`compose.yml`** from the chosen GitHub Release. It starts the backend and frontend and connects to an existing MySQL 8.4 server. Supply `DB_URL` and `SESSION_SECRET` on the VPS. Each import still gets its own database on that server. Follow the [deployment guide](DEPLOYMENT.md) for the account grants, networking, HTTPS, backups and upgrades.
 
 GitHub Actions tests the stack and publishes the images and Compose file on version tag pushes. The VPS needs no checkout, build tools or GitHub runner. Deployment is manual.
+
+### Host Nginx reverse proxy
+
+Use the VPS's shared Nginx to terminate HTTPS for `dblens.xho.st`. It forwards every path to the frontend on `127.0.0.1:8080`. The [container Nginx](nginx.conf) serves Vue and routes `/api/`, `/auth/` and `/health` to aiohttp. Keep port 8080 bound to loopback and port 8090 inside Docker.
+
+Point DNS for `dblens.xho.st` to the VPS and allow inbound HTTP and HTTPS. On a host that includes `/etc/nginx/conf.d/*.conf` inside the `http` block, save the following as `/etc/nginx/conf.d/dblens.xho.st.conf`. Other sites keep their own server blocks and upstream ports.
+
+**If you need a certificate**, start with just the first `server` block. Follow the Certbot steps below before adding the HTTPS block. If you already have a certificate, use both blocks and adjust the certificate paths as needed.
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name dblens.xho.st;
+    access_log off;
+
+    location / {
+        return 301 https://dblens.xho.st$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name dblens.xho.st;
+
+    ssl_certificate     /etc/letsencrypt/live/dblens.xho.st/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/dblens.xho.st/privkey.pem;
+
+    # Allow a 64 MiB snapshot plus 64 KiB of multipart overhead.
+    client_max_body_size 65600k;
+    client_body_timeout 300s;
+    access_log off;
+    error_log /var/log/nginx/dblens.error.log crit;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 310s;
+        proxy_read_timeout 310s;
+    }
+}
+```
+
+For a new certificate, enable the HTTP block and run [Certbot with the Nginx plugin](https://certbot.eff.org/instructions?ws=nginx&os=snap). These commands assume a systemd host with Nginx already running.
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot certonly --nginx -d dblens.xho.st --deploy-hook "systemctl reload nginx"
+```
+
+Once the HTTPS block and certificate are in place, test and reload Nginx. With DBLens running, both health checks should return `{"ok": true}`.
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS https://dblens.xho.st/health
+```
+
+If only the public check fails, check DNS, the certificate and the host Nginx configuration. If the loopback check also fails, run `docker compose ps` in the release directory and check the backend's MySQL connection.
