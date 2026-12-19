@@ -6,13 +6,25 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  # A local test namespace keeps pull requests independent of release credentials.
-  DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || vars.DOCKERHUB_USERNAME || 'dblens-ci' }}
 jobs:
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      image_repo: ${{ steps.registry.outputs.image_repo }}
     steps:
+      - name: Resolve Docker Hub repository
+        id: registry
+        env:
+          # A local test namespace keeps pull requests independent of release credentials.
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || vars.DOCKERHUB_USERNAME || 'dblens-ci' }}
+        run: |
+          set -euo pipefail
+          namespace="${DOCKERHUB_NAMESPACE%/dblens}"
+          if [[ ! "$namespace" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo "::error::Set DOCKERHUB_NAMESPACE to a lowercase owner or owner/dblens."
+            exit 1
+          fi
+          echo "image_repo=docker.io/$namespace/dblens" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -67,11 +79,11 @@ jobs:
           docker compose up --wait --wait-timeout 120
           docker compose down -v
       - name: Prepare the standalone Compose release file
+        env:
+          IMAGE_REPO: ${{ steps.registry.outputs.image_repo }}
         run: |
           set -euo pipefail
-          [[ "$DOCKERHUB_NAMESPACE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
           mkdir release
-          export IMAGE_REPO="docker.io/$DOCKERHUB_NAMESPACE/dblens"
           for target in backend frontend; do
             docker tag "dblens-$target:dev" "$IMAGE_REPO:$target-$GITHUB_SHA"
           done
@@ -117,18 +129,23 @@ jobs:
           name: images
       - name: Publish tested images to Docker Hub
         env:
+          IMAGE_REPO: ${{ needs.verify.outputs.image_repo }}
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
           : "${DOCKERHUB_USERNAME:?Set the DOCKERHUB_USERNAME repository variable}"
           : "${DOCKERHUB_TOKEN:?Set the DOCKERHUB_TOKEN release secret}"
+          if [[ "$DOCKERHUB_USERNAME" == */* ]]; then
+            echo "::error::Set DOCKERHUB_USERNAME to your Docker Hub login without a repository path."
+            exit 1
+          fi
           printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
           unset DOCKERHUB_TOKEN
           trap 'docker logout' EXIT
           docker load -i images.tar.gz
           for target in backend frontend; do
-            ref="docker.io/$DOCKERHUB_NAMESPACE/dblens:$target-$GITHUB_SHA"
+            ref="$IMAGE_REPO:$target-$GITHUB_SHA"
             grep -Fxq "    image: $ref" compose.yml
             if docker manifest inspect "$ref" >/dev/null 2>&1; then
               echo "Revision already published for $target"
