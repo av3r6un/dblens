@@ -16,7 +16,6 @@ from src.utils.engine import connect
 with TemporaryDirectory() as work:
     os.environ.update(
         APP_ENV="development",
-        APP_ORIGIN="http://127.0.0.1:15173",
         DB_URL=f"sqlite:///{work}/test.db",
         SESSION_SECRET=secrets.token_hex(32),
         UPLOAD_DIR=work + "/uploads",

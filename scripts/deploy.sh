@@ -81,7 +81,6 @@ fi
 compose run --rm --no-deps backend alembic upgrade head
 compose up -d --no-build --force-recreate --no-deps --wait --wait-timeout 180 backend
 compose up -d --no-build --force-recreate --no-deps --wait --wait-timeout 120 frontend
-for origin in http://127.0.0.1:8080 https://dblens.xho.st; do
-  curl -fsS --max-time 10 "$origin/health" | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("ok") is not True)'
-done
-echo "DBLens health checks passed."
+curl -fsS --max-time 10 http://127.0.0.1:8080/health |
+  python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("ok") is not True)'
+echo "DBLens local health check passed."

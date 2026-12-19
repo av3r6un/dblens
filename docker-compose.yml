@@ -8,7 +8,6 @@ services:
     environment:
       BIND_HOST: 0.0.0.0
       APP_ENV: development
-      APP_ORIGIN: http://localhost:8080
       DB_URL: sqlite:////data/dblens.sqlite
       SESSION_SECRET: ${SESSION_SECRET:-}
       UPLOAD_DIR: /uploads

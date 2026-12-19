@@ -19,8 +19,10 @@ def account(engine):
     return info
 
 
-async def sign_in(client, cfg, data):
-    r = await client.post("/auth/login", headers={"Origin": cfg.origin}, json=data)
+async def sign_in(client, data):
+    r = await client.post(
+        "/auth/login", headers={"Origin": str(client.make_url("/").origin())}, json=data
+    )
     assert r.status == 200
     cookie = r.cookies[COOKIE]
     assert cookie["httponly"] and cookie["samesite"] == "Strict" and not cookie["domain"]
@@ -37,11 +39,11 @@ async def test_http(cfg, engine, aiohttp_client, tmp_path):
     app = create_app(replace(cfg, limit=1024**2))
     client = await aiohttp_client(app)
     creds = account(engine)
-    headers = {"Origin": cfg.origin}
+    headers = {"Origin": str(client.make_url("/").origin())}
     assert (await client.get("/api/databases")).status == 401
     assert (await client.post("/auth/login", json=creds)).status == 403
-    old = await sign_in(client, cfg, creds)
-    current = await sign_in(client, cfg, creds)
+    old = await sign_in(client, creds)
+    current = await sign_in(client, creds)
     assert old != current
     with engine.connect() as db:
         assert not db.scalar(select(sessions.c.owner).where(sessions.c.token == key(cfg, old)))
@@ -105,7 +107,7 @@ async def test_http(cfg, engine, aiohttp_client, tmp_path):
     assert not list(cfg.directory.iterdir())
     assert (await client.post("/auth/logout", headers=headers)).status == 200
     assert (await client.get(rows, headers={"Cookie": COOKIE + "=" + current})).status == 401
-    token = await sign_in(client, cfg, account(engine))
+    token = await sign_in(client, account(engine))
     for url in (dbpath, rows, "/api/imports/" + first):
         assert (await client.get(url)).status == 404
     assert (await client.get(rows, params=params)).status == 404
@@ -118,7 +120,9 @@ async def test_http(cfg, engine, aiohttp_client, tmp_path):
 async def test_rate(cfg, aiohttp_client):
     client = await aiohttp_client(create_app(cfg))
     for n in range(11):
-        r = await client.post("/auth/login", json={}, headers={"Origin": cfg.origin})
+        r = await client.post(
+            "/auth/login", json={}, headers={"Origin": str(client.make_url("/").origin())}
+        )
         assert r.status == (401 if n < 10 else 429)
 
 
@@ -142,8 +146,8 @@ async def test_storage_and_progress(cfg, engine, aiohttp_client, tmp_path, monke
 
     client = await aiohttp_client(create_app(cfg))
     creds = account(engine)
-    await sign_in(client, cfg, creds)
-    headers = {"Origin": cfg.origin}
+    await sign_in(client, creds)
+    headers = {"Origin": str(client.make_url("/").origin())}
     with monkeypatch.context() as m:
         actual = shutil.disk_usage(tmp_path)
         m.setattr(shutil, "disk_usage", lambda path: actual._replace(free=0))
@@ -184,10 +188,46 @@ def test_development(monkeypatch):
         Settings.load()
 
 
-async def test_production_cookie_policy(cfg, engine, aiohttp_client):
-    origin = "https://dblens.xho.st"
-    client = await aiohttp_client(create_app(replace(cfg, production=True, origin=origin)))
-    response = await client.post("/auth/login", headers={"Origin": origin}, json=account(engine))
-    cookie = response.cookies[COOKIE]
-    assert cookie["secure"] and cookie["httponly"] and not cookie["domain"]
-    assert cookie["samesite"] == "Strict" and cookie["path"] == "/"
+async def test_production_hosts_share_one_server(cfg, engine, aiohttp_client):
+    client = await aiohttp_client(create_app(replace(cfg, production=True)))
+    creds = account(engine)
+    local, public = "dblens.voidplex.local", "dblens.xho.st"
+    sessions = {}
+    for host in (local, public):
+        headers = {"Host": host, "Origin": f"https://{host}"}
+        response = await client.post("/auth/login", headers=headers, json=creds)
+        assert response.status == 200
+        cookie = response.cookies[COOKIE]
+        assert cookie["secure"] and cookie["httponly"] and not cookie["domain"]
+        assert cookie["samesite"] == "Strict" and cookie["path"] == "/"
+        sessions[host] = {**headers, "Cookie": f"{COOKIE}={cookie.value}"}
+
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE sample(i INTEGER)")
+        data = db.serialize()
+    finally:
+        db.close()
+    response = await client.post("/api/imports", headers=sessions[local], data=upload(data))
+    assert response.status == 202, await response.text()
+    job = (await response.json())["id"]
+    async with asyncio.timeout(30):
+        while True:
+            response = await client.get(f"/api/imports/{job}", headers=sessions[public])
+            report = await response.json()
+            if report["stage"] == "ready":
+                break
+            assert report["stage"] != "failed", report
+            await asyncio.sleep(0.02)
+    tables = await client.get(f"/api/databases/{job}/tables", headers=sessions[public])
+    assert (await tables.json())["tables"][0]["name"] == "sample"
+
+    # Loopback tests send Secure cookies explicitly, one per browser host.
+    for host, headers in sessions.items():
+        me = await client.get("/auth/me", headers=headers)
+        assert (await me.json())["username"] == creds["username"]
+        other = public if host == local else local
+        for origin in (f"https://{other}", f"http://{host}", f"https://{host}:8443", "null"):
+            forged = {**headers, "Origin": origin, "X-Forwarded-Host": other}
+            assert (await client.post("/auth/logout", headers=forged)).status == 403
+        assert (await client.post("/auth/logout", headers=headers)).status == 200

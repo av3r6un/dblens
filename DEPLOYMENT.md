@@ -1,10 +1,10 @@
-# DBLens on a Linux VPS
+# DBLens on a Linux server
 
 Download **`compose.yml`** from the chosen GitHub Release into a dedicated directory. This is the only file to download. CI generates it from [compose.production.yml](compose.production.yml) and pins the frontend and backend images to the release commit. These are the only two services. You manage MySQL separately.
 
 ## Choose a database server
 
-On a 1 GiB VPS, reuse an existing MySQL 8.4 server when you can give DBLens a dedicated account, a metadata database and an exclusive prefix for snapshots. Each import creates a separate `dblenssnap_<stem>_<id>` database on that server. An account restricted to a single database cannot import snapshots.
+On a 1 GiB server, reuse an existing MySQL 8.4 server when you can give DBLens a dedicated account, a metadata database and an exclusive prefix for snapshots. Each import creates a separate `dblenssnap_<stem>_<id>` database on that server. An account restricted to a single database cannot import snapshots.
 
 Use a separate MySQL instance if your provider disallows the required grants, another installation uses the same prefix or you need stronger isolation. Budget for its memory separately. CI targets MySQL 8.4. MariaDB compatibility has not been verified. In particular, imported text uses the `utf8mb4_0900_bin` collation.
 
@@ -34,7 +34,7 @@ SESSION_SECRET=<random-secret-at-least-32-bytes>
 
 Choose the hostname to match your installation.
 
-- **MySQL installed directly on the VPS.** The example uses Docker's [host gateway](https://docs.docker.com/compose/how-tos/networking/#adding-custom-hosts). The database must accept connections from the backend's Docker network. A listener bound only to 127.0.0.1 is unreachable from a separate container. Restrict access to trusted private interfaces and clients.
+- **MySQL installed directly on the Docker host.** The example uses Docker's [host gateway](https://docs.docker.com/compose/how-tos/networking/#adding-custom-hosts). The database must accept connections from the backend's Docker network. A listener bound only to 127.0.0.1 is unreachable from a separate container. Restrict access to trusted private interfaces and clients.
 - **MySQL already in another Docker stack.** Join its existing [user-defined network](https://docs.docker.com/compose/how-tos/networking/#use-an-existing-network) using the two additional settings below. Use its network alias and internal port. Only the backend joins this database network.
 - **Private database server.** Use a reachable private DNS name or address and its database port. Use a protected network or encrypted tunnel for traffic across hosts. URL query options are rejected. Keep the MySQL port off the public internet.
 
@@ -48,10 +48,14 @@ DB_NETWORK_EXTERNAL=true
 
 The metadata database name and login can vary. Choose a dedicated, empty metadata database for a first deployment. The suffix `_test` and the snapshot prefixes are reserved. Keep secrets stable across upgrades. Avoid printing the resolved configuration to logs. When using Infisical, run Compose through `infisical run --env=prod --projectId="<project-id>" -- docker compose …` using an authenticated CLI.
 
+### Local and public access
+
+One Compose deployment on your local Linux server serves both `https://dblens.voidplex.local` over the LAN and `https://dblens.xho.st` through the public VPS over Tailscale. Both addresses share data. Sign in separately on each domain. See the [two-host Nginx setup](README.md#local-and-public-access-to-one-installation).
+
 ## First start
 
-1. Use a Linux x86-64 host with Docker Engine and a current Docker Compose plugin. For private images, use `docker login -u <docker-hub-username>` with a read-only token on the VPS.
-2. Point `dblens.xho.st` to the host. Configure an HTTPS proxy for `https://dblens.xho.st` to forward to `http://127.0.0.1:8080`. Preserve Host and Origin, disable private caching and query logging, allow 65600 KiB request bodies and at least 300 seconds per transfer. See the [Nginx example](scripts/edge-nginx.conf).
+1. Use a Linux x86-64 host with Docker Engine and a current Docker Compose plugin. For private images, use `docker login -u <docker-hub-username>` with a read-only token on the machine running Compose.
+2. Configure both HTTPS entry points. Preserve the original Host and Origin through every proxy, disable private caching and query logging, allow 65600 KiB request bodies and at least 300 seconds per transfer. The [Linux Nginx snippet](scripts/edge-nginx.conf) forwards both routes to the frontend on loopback.
 3. Confirm MySQL is running and accessible. Run these commands in the directory containing the release file.
 
 ```sh
@@ -59,14 +63,14 @@ docker compose config --quiet
 docker compose up -d --wait --wait-timeout 360
 docker compose ps
 docker compose exec backend python create_user.py viewer
-curl -fsS https://dblens.xho.st/health
+curl -fsS http://127.0.0.1:8080/health
 ```
 
-The backend runs Alembic migrations automatically. Create the first viewer account once at the hidden prompts. Sign in at [DBLens](https://dblens.xho.st), import a small standalone SQLite backup and verify the report. The health endpoint checks metadata access. The first successful import also verifies snapshot creation and publication.
+The backend runs Alembic migrations automatically. Create the first viewer account once at the hidden prompts. Sign in through the LAN address, import a small standalone SQLite backup and verify that the same account can open it through the public address. The health endpoint checks metadata access. The first successful import also verifies snapshot creation and publication.
 
 ## Resource budget
 
-The target is a 1 vCPU, 1 GiB RAM, 60 GB SSD VPS with light private use. Allow 2 GiB swap for short peaks. Keep one backend replica.
+The target is a 1 vCPU, 1 GiB RAM, 60 GB SSD server with light private use. Allow 2 GiB swap for short peaks. Keep one backend replica.
 
 | Service | RAM limit | Production settings |
 | --- | ---: | --- |
@@ -97,4 +101,4 @@ Create one Docker Hub repository named `dblens` under your Docker Hub login. The
 | `release` environment or repository variable `DOCKERHUB_USERNAME` | Lowercase Docker Hub login only, for example `av3rgun`. Set it in one place. |
 | `release` environment secret `DOCKERHUB_TOKEN` | [Docker Hub token](https://docs.docker.com/security/access-tokens/) with read and write access to `dblens` |
 
-Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the Compose template with local image tags and disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pins the image references in `compose.yml`, pushes both images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to the VPS.
+Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the Compose template with local image tags and disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pins the image references in `compose.yml`, pushes both images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to your servers.

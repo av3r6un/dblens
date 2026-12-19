@@ -11,8 +11,13 @@ from src.services.runtime import Runtime, identity, runtime
 async def guard(request, handler):
     rt = request.app[runtime]
     try:
-        if request.method not in ("GET", "HEAD") and request.headers.get("Origin") != rt.cfg.origin:
-            raise Problem("Untrusted request origin.", 403)
+        if request.method not in ("GET", "HEAD"):
+            # TLS terminates at the host proxy. Preserve the browser's Host
+            # (including a non-default port) through every hop.
+            host = request.headers.get("Host", "").lower()
+            scheme = "https" if rt.cfg.production else request.scheme
+            if not host or request.headers.getall("Origin", []) != [f"{scheme}://{host}"]:
+                raise Problem("Untrusted request origin.", 403)
         if request.path not in ("/auth/login", "/health"):
             request[identity] = await rt.call(
                 auth.identify, rt.engine, rt.cfg, request.cookies.get(auth.COOKIE)

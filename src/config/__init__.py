@@ -1,7 +1,6 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from sqlalchemy.engine import URL, make_url
 
@@ -13,7 +12,6 @@ class Settings:
     url: URL
     secret: bytes
     directory: Path
-    origin: str
     production: bool
     bind: str = "127.0.0.1"
     limit: int = 256 * 1024**2
@@ -45,32 +43,17 @@ class Settings:
             ):
                 raise ValueError
             secret = os.environ["SESSION_SECRET"].encode()
-            origin = os.environ.get(
-                "APP_ORIGIN", "https://dblens.xho.st" if production else "http://localhost:5173"
-            )
-            parsed = urlsplit(origin)
-            if (
-                len(secret) < 32
-                or secret.startswith(b"<")
-                or not parsed.hostname
-                or parsed.scheme not in ("http", "https")
-                or parsed.path
-                or parsed.username
-                or parsed.query
-                or parsed.fragment
-                or (production and origin != "https://dblens.xho.st")
-            ):
+            if len(secret) < 32 or secret.startswith(b"<"):
                 raise ValueError
             return cls(
                 url,
                 secret,
                 Path(os.getenv("UPLOAD_DIR", "data/uploads")),
-                origin,
                 production,
                 os.getenv("BIND_HOST", "127.0.0.1"),
                 limit=(64 if production else 256) * 1024**2,
             )
         except Exception:
             raise SystemExit(
-                "Invalid environment. Check APP_ENV, DB_URL, SESSION_SECRET and APP_ORIGIN."
+                "Invalid environment. Check APP_ENV, DB_URL and SESSION_SECRET."
             ) from None

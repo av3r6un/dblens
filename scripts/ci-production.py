@@ -36,16 +36,20 @@ async def main():
     )
     async with ClientSession(
         "http://127.0.0.1:8080",
-        headers={"Origin": "https://dblens.xho.st"},
         cookie_jar=DummyCookieJar(),
         raise_for_status=True,
     ) as client:
-        async with client.post("/auth/login", json=credentials) as response:
-            cookie = response.cookies["dblens_session"]
-            assert cookie["secure"] and cookie["httponly"]
-            assert (await response.json())["uploadLimit"] == 64 * 1024**2
-            # This isolated HTTP fixture has no TLS edge to send Secure cookies.
-            client.headers["Cookie"] = f"dblens_session={cookie.value}"
+        # Both entry points must work against this same deployment.
+        clients = {}
+        for host in ("dblens.voidplex.local", "dblens.xho.st"):
+            headers = {"Host": host, "Origin": f"https://{host}"}
+            async with client.post("/auth/login", headers=headers, json=credentials) as response:
+                cookie = response.cookies["dblens_session"]
+                assert cookie["secure"] and cookie["httponly"] and not cookie["domain"]
+                assert (await response.json())["uploadLimit"] == 64 * 1024**2
+                # The loopback fixture has no TLS edge to send Secure cookies.
+                clients[host] = {**headers, "Cookie": f"dblens_session={cookie.value}"}
+        client.headers.update(clients["dblens.voidplex.local"])
         db = sqlite3.connect(":memory:")
         db.execute('CREATE TABLE "order"("select" TEXT, content BLOB)')
         db.executemany('INSERT INTO "order" VALUES (?, zeroblob(524288))', [("sample",)] * 16)
@@ -67,6 +71,7 @@ async def main():
         assert report["report"][0]["count"] == 16
         compose("down")
         compose("up", "--no-build", "--wait", "--wait-timeout", "240")
+        client.headers.update(clients["dblens.xho.st"])
         path = f"/api/databases/{job}/tables"
         async with client.get(path) as response:
             table = (await response.json())["tables"][0]

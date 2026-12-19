@@ -10,7 +10,6 @@ Use uv, Python 3.14 and Node 22.21 or later in the Node 22 series. Run from the 
 uv sync --locked
 export APP_ENV=development
 export DB_URL=sqlite:///dblens.sqlite
-export APP_ORIGIN=http://localhost:5173
 export SESSION_SECRET="$(openssl rand -hex 32)"
 uv run alembic upgrade head
 uv run python create_user.py viewer
@@ -27,7 +26,7 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173) and sign in. Use this exact origin for the CSRF check. Vite proxies requests to 127.0.0.1 port 8090. The backend defaults to loopback. Keep the same working directory when restarting so the relative database path resolves to the same file. Provision additional accounts from the first shell with the same environment.
+Open [localhost:5173](http://localhost:5173) and sign in. Vite proxies requests to 127.0.0.1 port 8090 and preserves the browser's Host header. The backend defaults to loopback. Keep the same working directory when restarting so the relative database path resolves to the same file. Provision additional accounts from the first shell with the same environment.
 
 For a local container build, set `SESSION_SECRET` as above, run `docker compose up --build --wait` and then `docker compose exec backend python create_user.py viewer`. This configuration uses a separate SQLite volume and [localhost:8080](http://localhost:8080). Preserve the volumes when stopping Compose.
 
@@ -82,17 +81,54 @@ docker compose config --quiet
 docker compose build
 ```
 
-Browser tests start isolated servers on ports 18090 and 15173. Tests use synthetic fixtures and a disposable SQLite database. CI additionally sets `MYSQL_TEST_URL` for the same integration tests against an isolated MySQL 8.4 database ending in `_test`. Keep that variable unset on developer machines. See [verification evidence](VERIFICATION.md) for what has actually run.
+Browser tests start isolated servers on ports 18090 and 15173. Tests use synthetic fixtures and a disposable SQLite database. CI additionally sets `MYSQL_TEST_URL` for the same integration tests against an isolated MySQL 8.4 database ending in `_test`. Keep that variable unset on developer machines. See [verification evidence](.codex/VERIFICATION.md) for what has actually run.
 
 ## Production delivery
 
-Download **`compose.yml`** from the chosen GitHub Release. It starts the backend and frontend and connects to an existing MySQL 8.4 server. Supply `DB_URL` and `SESSION_SECRET` on the VPS. Each import still gets its own database on that server. Follow the [deployment guide](DEPLOYMENT.md) for the account grants, networking, HTTPS, backups and upgrades.
+Download **`compose.yml`** from the chosen GitHub Release. It starts the backend and frontend and connects to an existing MySQL 8.4 server. Supply `DB_URL` and `SESSION_SECRET` on the Linux server running DBLens. Each import still gets its own database on that server. Follow the [deployment guide](DEPLOYMENT.md) for the account grants, networking, HTTPS, backups and upgrades.
 
-GitHub Actions tests the stack and publishes the images and Compose file on version tag pushes. The VPS needs no checkout, build tools or GitHub runner. Deployment is manual.
+GitHub Actions tests the stack and publishes the images and Compose file on version tag pushes. The server needs no checkout, build tools or GitHub runner. Deployment is manual.
+
+### Local and public access to one installation
+
+Run Compose **once**, on the local Linux server. Both addresses serve the same accounts and snapshots. Each hostname has a separate session cookie, so sign in once on each.
+
+| Browser address | Route to the frontend |
+| --- | --- |
+| `https://dblens.voidplex.local` | LAN → Linux Nginx → `127.0.0.1:8080` |
+| `https://dblens.xho.st` | Public VPS Nginx → Tailscale → Linux Nginx → `127.0.0.1:8080` |
+
+No domain setting is needed in DBLens. Each proxy must preserve the browser's `Host` including any nonstandard port and pass `Origin` through unchanged. DBLens checks that login, logout and upload requests come from the HTTPS address being accessed. The [container Nginx](nginx.conf) serves Vue and forwards API traffic to aiohttp.
+
+#### Local Linux server
+
+Make `dblens.voidplex.local` resolve to the Linux server's LAN address. If [multicast DNS for .local](https://www.rfc-editor.org/rfc/rfc6762#section-3) interferes, add a hosts entry on each client, for example `192.168.1.50 dblens.voidplex.local`. Install a certificate for this name from a trusted local CA and trust the CA on your LAN devices.
+
+Save the [proxy snippet](scripts/edge-nginx.conf) as `/etc/nginx/snippets/dblens-proxy.conf` on the Linux server. Include it in both server blocks. Replace the example LAN IP, Tailscale IPs and certificate paths. Here `100.80.0.10` is the Linux server and `100.80.0.20` is the public VPS. Restrict the Tailscale listener to the VPS and keep Docker port 8080 on loopback.
+
+```nginx
+server {
+    listen 192.168.1.50:443 ssl;
+    server_name dblens.voidplex.local;
+    ssl_certificate     /etc/nginx/tls/dblens.voidplex.local.crt;
+    ssl_certificate_key /etc/nginx/tls/dblens.voidplex.local.key;
+    include /etc/nginx/snippets/dblens-proxy.conf;
+}
+
+server {
+    listen 100.80.0.10:8081;
+    server_name dblens.xho.st;
+    allow 100.80.0.20;
+    deny all;
+    include /etc/nginx/snippets/dblens-proxy.conf;
+}
+```
+
+Test and reload Nginx on the Linux server with `sudo nginx -t && sudo systemctl reload nginx`. The Tailscale interface must be up before Nginx binds to its IP.
 
 ### Host Nginx reverse proxy
 
-Use the VPS's shared Nginx to terminate HTTPS for `dblens.xho.st`. It forwards every path to the frontend on `127.0.0.1:8080`. The [container Nginx](nginx.conf) serves Vue and routes `/api/`, `/auth/` and `/health` to aiohttp. Keep port 8080 bound to loopback and port 8090 inside Docker.
+On the public VPS, terminate HTTPS for `dblens.xho.st` and forward to the Linux server's Tailscale IP. Replace `100.80.0.10` below with that IP. If the public proxy runs on the same host as DBLens, use `http://127.0.0.1:8080` directly and omit the Tailscale listener.
 
 Point DNS for `dblens.xho.st` to the VPS and allow inbound HTTP and HTTPS. On a host that includes `/etc/nginx/conf.d/*.conf` inside the `http` block, save the following as `/etc/nginx/conf.d/dblens.xho.st.conf`. Other sites keep their own server blocks and upstream ports.
 
@@ -125,9 +161,9 @@ server {
     error_log /var/log/nginx/dblens.error.log crit;
 
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://100.80.0.10:8081;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -150,12 +186,21 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo certbot certonly --nginx -d dblens.xho.st --deploy-hook "systemctl reload nginx"
 ```
 
-Once the HTTPS block and certificate are in place, test and reload Nginx. With DBLens running, both health checks should return `{"ok": true}`.
+Once the HTTPS block and certificate are in place, test and reload Nginx on the VPS.
 
 ```sh
 sudo nginx -t && sudo systemctl reload nginx
+```
+
+With DBLens running, check each route. Each command should return `{"ok": true}`.
+
+```sh
+# On the Linux server
 curl -fsS http://127.0.0.1:8080/health
+# On a LAN client
+curl -fsS https://dblens.voidplex.local/health
+# From the internet
 curl -fsS https://dblens.xho.st/health
 ```
 
-If only the public check fails, check DNS, the certificate and the host Nginx configuration. If the loopback check also fails, run `docker compose ps` in the release directory and check the backend's MySQL connection.
+Sign in on both domains and confirm that the same account sees the same snapshots. If health checks succeed but login returns 403, check that each proxy preserves Host and Origin.

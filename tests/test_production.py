@@ -19,7 +19,6 @@ from tests.test_api import account, upload
 
 def test_production_settings(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.delenv("APP_ORIGIN", raising=False)
     monkeypatch.setenv("SESSION_SECRET", secrets.token_hex(32))
     monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
     monkeypatch.delenv("MYSQL_ROOT_PASSWORD", raising=False)
@@ -43,7 +42,6 @@ def test_production_settings(monkeypatch):
 
 def test_invalid_production_url(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.delenv("APP_ORIGIN", raising=False)
     monkeypatch.setenv("SESSION_SECRET", secrets.token_hex(32))
     for endpoint in (
         "root:sample@mysql/dblens",
@@ -95,7 +93,7 @@ async def test_production_limits(cfg, engine, aiohttp_client, monkeypatch):
     rt = app[runtime]
     client = await aiohttp_client(app)
     creds = account(engine)
-    headers = {"Origin": cfg.origin}
+    headers = {"Host": "dblens.voidplex.local", "Origin": "https://dblens.voidplex.local"}
     login = await client.post("/auth/login", headers=headers, json=creds)
     identity = {"username": creds["username"], "uploadLimit": 64 * 1024**2}
     assert await login.json() == identity

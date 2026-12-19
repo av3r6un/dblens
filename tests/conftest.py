@@ -19,7 +19,6 @@ def cfg(request, tmp_path, monkeypatch):
     )
     monkeypatch.setenv("DB_URL", url)
     monkeypatch.setenv("APP_ENV", "test" if request.param == "mysql" else "development")
-    monkeypatch.delenv("APP_ORIGIN", raising=False)
     monkeypatch.setenv("SESSION_SECRET", secrets.token_hex(32))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
     settings = Settings.load()

@@ -7,7 +7,7 @@ const proxy = (port) =>
   Object.fromEntries(
     ["/api", "/auth", "/health"].map((path) => [
       path,
-      "http://127.0.0.1:" + port,
+      { target: "http://127.0.0.1:" + port, changeOrigin: false },
     ]),
   );
 export default defineConfig(({ mode }) => ({
