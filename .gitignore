@@ -1,0 +1,15 @@
+.venv/
+*.pyc
+__pycache__/
+.env*
+data/
+node_modules/
+dist/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+*.sqlite*
+*.sql.gz
+*.sql.gz.part
+test-results/
+.infisical.yaml

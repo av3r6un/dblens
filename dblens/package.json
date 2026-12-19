@@ -1,0 +1,28 @@
+{
+  "name": "dblens",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint src",
+    "test:unit": "node --test tests/*.test.js",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.94.0",
+    "vue": "^3.5.0",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.56",
+    "@vitejs/plugin-vue": "^6",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10",
+    "globals": "^16",
+    "prettier": "^3.6",
+    "vite": "^7"
+  }
+}

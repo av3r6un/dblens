@@ -1,0 +1,67 @@
+# Set DB_URL and SESSION_SECRET in Infisical or a private server .env.
+# MySQL is managed separately. See DEPLOYMENT.md for grants and networking.
+# Start with docker compose up -d --wait --wait-timeout 360
+# Create the first account with docker compose exec backend python create_user.py viewer
+name: dblens
+
+x-logs: &logs
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "3"
+
+services:
+  frontend:
+    image: ${IMAGE_REPO}:frontend-${IMAGE_TAG}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    networks: [private, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 32m
+    logging: *logs
+    environment:
+      # 64 MiB snapshot and 64 KiB multipart envelope.
+      DBLENS_BODY_SIZE: 65600k
+  backend:
+    image: ${IMAGE_REPO}:backend-${IMAGE_TAG}
+    restart: unless-stopped
+    stop_grace_period: 90s
+    networks: [private, database]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - uploads:/uploads
+    mem_limit: 288m
+    logging: *logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=4)"]
+      interval: 30s
+      start_period: 30s
+      timeout: 5s
+      retries: 8
+    environment:
+      BIND_HOST: 0.0.0.0
+      UPLOAD_DIR: /uploads
+      MALLOC_ARENA_MAX: "2"
+      APP_ENV: production
+      APP_ORIGIN: https://dblens.xho.st
+      DB_URL: ${DB_URL:?Set DB_URL to an existing MySQL database}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
+networks:
+  private:
+    internal: true
+  edge: {}
+  database:
+    # Set both variables to join another stack's existing MySQL network.
+    name: ${DB_NETWORK:-dblens_database}
+    external: ${DB_NETWORK_EXTERNAL:-false}
+volumes:
+  uploads: {}

@@ -1,0 +1,48 @@
+services:
+  backend:
+    build:
+      context: .
+      target: backend
+    image: ${IMAGE_REPO:-dblens}-backend:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    environment:
+      BIND_HOST: 0.0.0.0
+      APP_ENV: development
+      APP_ORIGIN: http://localhost:8080
+      DB_URL: sqlite:////data/dblens.sqlite
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      UPLOAD_DIR: /uploads
+    volumes:
+      - sqlite:/data
+      - uploads:/uploads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    stop_grace_period: 90s
+    networks: [private]
+  frontend:
+    build:
+      context: .
+      target: frontend
+    image: ${IMAGE_REPO:-dblens}-frontend:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    networks: [private, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+networks:
+  private:
+    internal: true
+  edge: {}
+volumes:
+  sqlite: {}
+  uploads: {}

@@ -1,0 +1,156 @@
+name: Test and release
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # A local test namespace keeps pull requests independent of release credentials.
+  DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || vars.DOCKERHUB_USERNAME || 'dblens-ci' }}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.10.8'
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Start disposable MySQL for integration tests
+        run: |
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          docker network create dblens-ci-database
+          docker run -d --name dblens-test --network dblens-ci-database -p 127.0.0.1:3307:3306 \
+            -v "$PWD/scripts/ci-grants.sql:/docker-entrypoint-initdb.d/snapshots.sql:ro" \
+            -e MYSQL_DATABASE=dblens_test -e MYSQL_RANDOM_ROOT_PASSWORD=yes \
+            -e MYSQL_USER=runner -e MYSQL_PASSWORD="$password" mysql:8.4
+          for i in {1..50}; do
+            if docker exec -e MYSQL_PWD="$password" dblens-test mysql -h127.0.0.1 -urunner dblens_test -e 'SELECT 1' 2>/dev/null; then
+              echo "MYSQL_TEST_URL=mysql+pymysql://runner:$password@127.0.0.1:3307/dblens_test" >> "$GITHUB_ENV"
+              echo "SMOKE_DB_URL=mysql+pymysql://runner:$password@dblens-test:3306/dblens" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+      - run: |
+          uv sync --locked
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run pytest
+      - working-directory: dblens
+        run: |
+          npm ci
+          npm run lint
+          npm run test:unit
+          npm run build
+          npx playwright install --with-deps chromium --only-shell
+          npm run test:e2e
+      - name: Build and smoke test both images
+        run: |
+          export SESSION_SECRET=$(openssl rand -hex 32)
+          docker compose config --quiet
+          docker compose build
+          docker compose up --wait --wait-timeout 120
+          curl -fsS http://localhost:8080/health
+          curl -fsS http://localhost:8080/tables | grep -q DBLens
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/databases)" = 401
+          docker compose restart
+          docker compose up --wait --wait-timeout 120
+          docker compose down -v
+      - name: Prepare the standalone Compose release file
+        run: |
+          set -euo pipefail
+          [[ "$DOCKERHUB_NAMESPACE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
+          mkdir release
+          export IMAGE_REPO="docker.io/$DOCKERHUB_NAMESPACE/dblens"
+          for target in backend frontend; do
+            docker tag "dblens-$target:dev" "$IMAGE_REPO:$target-$GITHUB_SHA"
+          done
+          # Only substitute image references. All credentials stay on the VPS.
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          template = Path("compose.production.yml").read_text()
+          pinned = template.replace("${IMAGE_REPO}", os.environ["IMAGE_REPO"])
+          Path("release/compose.yml").write_text(pinned.replace("${IMAGE_TAG}", os.environ["GITHUB_SHA"]))
+          PY
+      - name: Verify the two-service release against external MySQL
+        run: |
+          bash -n scripts/deploy.sh
+          export DB_URL="$SMOKE_DB_URL"
+          export DB_NETWORK=dblens-ci-database DB_NETWORK_EXTERNAL=true
+          export SESSION_SECRET=$(openssl rand -hex 32)
+          echo "::add-mask::$SESSION_SECRET"
+          stack=(docker compose -p dblens-smoke -f release/compose.yml)
+          trap '"${stack[@]}" down -v' EXIT
+          "${stack[@]}" config --quiet
+          test "$("${stack[@]}" config --services | sort)" = "$(printf 'backend\nfrontend')"
+          "${stack[@]}" up --no-build --wait --wait-timeout 360
+          uv run python scripts/ci-production.py
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save dblens-backend:dev dblens-frontend:dev | gzip > release/images.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: images
+          path: release/
+          retention-days: 1
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+      - name: Publish tested images to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DOCKERHUB_USERNAME:?Set the DOCKERHUB_USERNAME repository variable}"
+          : "${DOCKERHUB_TOKEN:?Set the DOCKERHUB_TOKEN release secret}"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          unset DOCKERHUB_TOKEN
+          trap 'docker logout' EXIT
+          docker load -i images.tar.gz
+          for target in backend frontend; do
+            ref="docker.io/$DOCKERHUB_NAMESPACE/dblens:$target-$GITHUB_SHA"
+            grep -Fxq "    image: $ref" compose.yml
+            if docker manifest inspect "$ref" >/dev/null 2>&1; then
+              echo "Revision already published for $target"
+              continue
+            fi
+            docker tag "dblens-$target:dev" "$ref"
+            docker push "$ref"
+          done
+      - name: Attach compose.yml to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            if grep -Fxq compose.yml <<< "$assets"; then
+              gh release download "$GITHUB_REF_NAME" --pattern compose.yml --output - | cmp - compose.yml
+            else
+              gh release upload "$GITHUB_REF_NAME" compose.yml
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" compose.yml --verify-tag \
+              --title "DBLens $GITHUB_REF_NAME" \
+              --notes "Download compose.yml and follow the [server setup guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/DEPLOYMENT.md)."
+          fi

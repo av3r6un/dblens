@@ -1,0 +1,101 @@
+# DBLens on a Linux VPS
+
+Download **`compose.yml`** from the chosen GitHub Release into a dedicated directory. This is the only file to download. CI generates it from [compose.production.yml](compose.production.yml) and pins the frontend and backend images to the release commit. These are the only two services. You manage MySQL separately.
+
+## Choose a database server
+
+On a 1 GiB VPS, reuse an existing MySQL 8.4 server when you can give DBLens a dedicated account, a metadata database and an exclusive prefix for snapshots. Each import creates a separate `dblenssnap_<stem>_<id>` database on that server. An account restricted to a single database cannot import snapshots.
+
+Use a separate MySQL instance if your provider disallows the required grants, another installation uses the same prefix or you need stronger isolation. Budget for its memory separately. CI targets MySQL 8.4. MariaDB compatibility has not been verified. In particular, imported text uses the `utf8mb4_0900_bin` collation.
+
+## Prepare MySQL once
+
+Have the database administrator run the following on an existing private MySQL 8.4 server. Replace both placeholders. Select an account host matching the backend's connection source, and use a strong unique password. Keep the administrator credentials out of DBLens.
+
+```sql
+CREATE DATABASE `dblens` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE USER 'dblens'@'<client-host>' IDENTIFIED BY '<application-password>';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
+  ON `dblens`.* TO 'dblens'@'<client-host>';
+GRANT CREATE, DROP, INDEX, INSERT, SELECT
+  ON `dblenssnap\_%`.* TO 'dblens'@'<client-host>';
+```
+
+The last grant reserves the literal prefix `dblenssnap_` for this installation. DBLens needs DROP to clean up failed imports. Check [MySQL database privilege wildcards](https://dev.mysql.com/doc/refman/8.4/en/grant.html) with the administrator. This example requires `partial_revokes=OFF`. Avoid changing shared server policy or granting global CREATE or DROP. Back up any existing metadata and snapshots before changing their grants.
+
+## Connect the backend
+
+Supply the following values through Infisical, exported environment variables or a private `.env` beside `compose.yml`. Keep the file readable only by the deploy account. Generate a session secret with `openssl rand -hex 32`. URL-encode special characters in the database password.
+
+```dotenv
+DB_URL=mysql+pymysql://dblens:<encoded-password>@host.docker.internal:3306/dblens
+SESSION_SECRET=<random-secret-at-least-32-bytes>
+```
+
+Choose the hostname to match your installation.
+
+- **MySQL installed directly on the VPS.** The example uses Docker's [host gateway](https://docs.docker.com/compose/how-tos/networking/#adding-custom-hosts). The database must accept connections from the backend's Docker network. A listener bound only to 127.0.0.1 is unreachable from a separate container. Restrict access to trusted private interfaces and clients.
+- **MySQL already in another Docker stack.** Join its existing [user-defined network](https://docs.docker.com/compose/how-tos/networking/#use-an-existing-network) using the two additional settings below. Use its network alias and internal port. Only the backend joins this database network.
+- **Private database server.** Use a reachable private DNS name or address and its database port. Use a protected network or encrypted tunnel for traffic across hosts. URL query options are rejected. Keep the MySQL port off the public internet.
+
+For example, if the existing MySQL container has the alias `shared-mysql` on the network `shared-db`, use these values together with `SESSION_SECRET`.
+
+```dotenv
+DB_URL=mysql+pymysql://dblens:<encoded-password>@shared-mysql:3306/dblens
+DB_NETWORK=shared-db
+DB_NETWORK_EXTERNAL=true
+```
+
+The metadata database name and login can vary. Choose a dedicated, empty metadata database for a first deployment. The suffix `_test` and the snapshot prefixes are reserved. Keep secrets stable across upgrades. Avoid printing the resolved configuration to logs. When using Infisical, run Compose through `infisical run --env=prod --projectId="<project-id>" -- docker compose …` using an authenticated CLI.
+
+## First start
+
+1. Use a Linux x86-64 host with Docker Engine and a current Docker Compose plugin. For private images, use `docker login -u <docker-hub-username>` with a read-only token on the VPS.
+2. Point `dblens.xho.st` to the host. Configure an HTTPS proxy for `https://dblens.xho.st` to forward to `http://127.0.0.1:8080`. Preserve Host and Origin, disable private caching and query logging, allow 65600 KiB request bodies and at least 300 seconds per transfer. See the [Nginx example](scripts/edge-nginx.conf).
+3. Confirm MySQL is running and accessible. Run these commands in the directory containing the release file.
+
+```sh
+docker compose config --quiet
+docker compose up -d --wait --wait-timeout 360
+docker compose ps
+docker compose exec backend python create_user.py viewer
+curl -fsS https://dblens.xho.st/health
+```
+
+The backend runs Alembic migrations automatically. Create the first viewer account once at the hidden prompts. Sign in at [DBLens](https://dblens.xho.st), import a small standalone SQLite backup and verify the report. The health endpoint checks metadata access. The first successful import also verifies snapshot creation and publication.
+
+## Resource budget
+
+The target is a 1 vCPU, 1 GiB RAM, 60 GB SSD VPS with light private use. Allow 2 GiB swap for short peaks. Keep one backend replica.
+
+| Service | RAM limit | Production settings |
+| --- | ---: | --- |
+| aiohttp | 288 MiB | Two worker threads, three pooled connections, 2 MiB catalog cache |
+| Nginx and Vue | 32 MiB | One worker, streamed requests, loopback port 8080 |
+| DBLens total | 320 MiB | MySQL, Linux, Docker, the TLS proxy and other services consume additional memory |
+
+Uploads are capped at 64 MiB with 4 MiB per encoded row. One upload, one conversion and one password check can run concurrently. One additional job can wait. During a representative import check `docker stats --no-stream`, `free -h`, `vmstat 1 10` and `df -h`. Consider 2 GiB RAM if sustained swapping or memory-related restarts occur.
+
+Monitor both the upload and database filesystems. The upload guard keeps 4 GiB free on the upload filesystem. Database growth, transaction logs and backups need their own headroom. DBLens container logs rotate at 5 MiB with three files per service.
+
+## Backups and upgrades
+
+1. Finish active imports, retain the previous `compose.yml` and run `docker compose stop frontend backend`. The external database server continues running.
+2. Use the existing MySQL backup system to take a consistent backup of the metadata database and every `dblenssnap_` database belonging to this installation. Check the inventory against ready snapshots. Keep the original SQLite exports separately. Save encrypted backups off-host and test restoration on an isolated server.
+3. Replace only `compose.yml` with the next release asset and rerun the configuration and startup commands. Keep the same database URL, network and session secret. Verify health and a prior snapshot before resuming imports.
+
+If an upgrade fails, inspect `docker compose ps -a` and local health. For compatible database schemas, restore the previous Compose file and start it again. For incompatible migrations, stop writes, preserve the current databases and restore the pre-upgrade backup to an empty isolated MySQL instance. Reapply the scoped grants, check users, ready jobs and representative values, reconcile any later imports and rotate the session secret before switching traffic.
+
+The optional checkout helper `scripts/deploy.sh` is separate from the release download. Its automated backup and deployment modes require the MySQL client tools and `DBLENS_BACKUP_CNF` pointing to a private MySQL client file for the same server with read access to all DBLens databases. This file stays on the operator's host.
+
+## Publishing a release from GitHub
+
+Create one Docker Hub repository named `dblens` under your account or organization. Each release uses two tags in that repository, `backend-<full-commit-sha>` and `frontend-<full-commit-sha>`. The release's `compose.yml` already references both tags. Protect version tags and the GitHub `release` environment.
+
+| GitHub setting | Value |
+| --- | --- |
+| Repository variable `DOCKERHUB_USERNAME` | Lowercase Docker Hub login |
+| Optional repository variable `DOCKERHUB_NAMESPACE` | Organization name, defaults to the login |
+| `release` environment secret `DOCKERHUB_TOKEN` | [Docker Hub token](https://docs.docker.com/security/access-tokens/) with read and write access to `dblens` |
+
+Push a protected version tag such as `v0.1.0` on a reviewed commit. **Test and release** runs the SQLite, MySQL and browser tests and builds both images. It tests the generated release file with disposable credentials, checks persistence after container recreation and verifies memory limits. Once approved, the publish job pushes both SHA-tagged images to Docker Hub and attaches only `compose.yml` to the GitHub Release. It needs GitHub contents write permission for the release. A rerun checks an existing asset for equality and refuses to replace a different file. The workflow never connects to the VPS.
